@@ -74,7 +74,6 @@ class DormantDetectorScanner(BaseScannerModule):
     def __init__(self, db_session):
         super().__init__(db_session)
         self.http = RateLimitedClient(default_timeout=15)
-        self.http.register_service("searxng", requests_per_minute=20)
 
     @property
     def module_name(self) -> str:

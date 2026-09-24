@@ -694,6 +694,13 @@ def search_searxng(
     if not base_url:
         return None
 
+    from yads.core.api_rate_limiter import get_api_rate_limiter
+
+    limiter = get_api_rate_limiter()
+    if not limiter.acquire("searxng", timeout=10.0):
+        logger.debug("SearXNG fleet-wide rate limit exceeded, skipping")
+        return []
+
     try:
         validate_integration_url(base_url, "url")
         resp = http.get(

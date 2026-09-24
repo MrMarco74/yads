@@ -51,6 +51,7 @@ class ApiRateLimiter:
         "google_cse": {"rate": 100,  "per": 86400}, # 100 req/day free tier
         "crt_sh":     {"rate": 10,   "per": 60},    # conservative for public API
         "hibp":       {"rate": 10,   "per": 60},
+        "searxng":    {"rate": 20,   "per": 60},    # fleet-wide budget for our self-hosted instance -- it fans each query out to multiple external engines
         "default":    {"rate": 30,   "per": 60},
     }
 
