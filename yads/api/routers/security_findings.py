@@ -198,6 +198,97 @@ def _fetch_latest_results(session: Session, target_ids: Tuple[int, ...]) -> Dict
     return latest
 
 
+def sync_security_findings_for_target(
+    session: Session,
+    target_id: int,
+    domain: str,
+    tenant_id: Optional[int],
+    modules: List[str],
+) -> None:
+    """
+    Upsert SecurityFinding rows for one target right after its scan
+    completes, scoped to the modules that were just run, and close any
+    previously-open finding for those same (target, module) pairs that no
+    longer shows up in this run.
+
+    Previously the only thing that ever called _upsert_findings() was the
+    security_findings_overview HTML page -- so SecurityFinding (the table
+    the /v1/findings API and yads-mcp read) only ever refreshed when a
+    human happened to load that page in a browser. A scan run through the
+    worker updated ScanResult (live) but never touched SecurityFinding, so
+    the API/MCP view of "current findings" could silently lag live scan
+    data by weeks, and a fixed issue (e.g. a scanner false positive that
+    stopped firing) stayed listed as "open" forever since nothing ever
+    marked it closed. Call this from the scan-completion path instead of
+    relying on someone opening the dashboard.
+    """
+    relevant_modules = [m for m in modules if m in FINDING_MODULES]
+    if not relevant_modules:
+        return
+
+    tenant = session.get(Tenant, tenant_id) if tenant_id else None
+
+    latest = session.exec(
+        select(ScanResult).where(
+            ScanResult.target_id == target_id,
+            ScanResult.module_name.in_(relevant_modules),
+        ).order_by(ScanResult.scanned_at.desc())
+    ).all()
+    latest_per_module: Dict[str, ScanResult] = {}
+    for r in latest:
+        latest_per_module.setdefault(r.module_name, r)
+
+    raw_findings: List[Dict] = []
+    current_hashes_by_module: Dict[str, set] = {m: set() for m in relevant_modules}
+    for module, result in latest_per_module.items():
+        if not result.data:
+            continue
+        for f in _extract_findings(module, result.data):
+            fhash = _finding_hash(domain, module, f["issue"])
+            current_hashes_by_module[module].add(fhash)
+            raw_findings.append({
+                **f, "module": module, "finding_hash": fhash,
+                "domain": domain, "target_id": target_id,
+                "scanned_at": result.scanned_at.isoformat() if result.scanned_at else "",
+            })
+
+    _upsert_findings(session, raw_findings, tenant_id, tenant)
+
+    # Reconciliation: a module was actually re-scanned (we have a fresh
+    # ScanResult for it, even if it produced zero findings this time) but
+    # some previously-recorded finding for that module didn't reappear --
+    # close it instead of leaving it "open" indefinitely. Scoped to modules
+    # with a fresh result only, and to open/acknowledged rows only --
+    # never touches "false_positive" (a human triage decision) or an
+    # already-"fixed" row.
+    for module in latest_per_module:
+        still_present = list(current_hashes_by_module.get(module, set()))
+        stmt = select(SecurityFinding).where(
+            SecurityFinding.target_id == target_id,
+            SecurityFinding.module == module,
+            SecurityFinding.status.in_(["open", "acknowledged"]),
+        )
+        if still_present:
+            # not_in() on an empty list is a no-op filter (nothing excluded)
+            # in some SQL dialects -- guard explicitly instead of relying on
+            # that, since the empty case (module found nothing this run,
+            # i.e. every prior finding for it is now stale) is the one that
+            # matters most here.
+            stmt = stmt.where(SecurityFinding.finding_hash.not_in(still_present))
+        stale = session.exec(stmt).all()
+        if not stale:
+            continue
+        now = datetime.now(timezone.utc)
+        for row in stale:
+            row.status = "fixed"
+            row.status_note = "Auto-closed: not detected in the most recent scan of this module."
+            row.status_updated_at = now
+            row.closing_date = now
+            session.add(row)
+
+    session.commit()
+
+
 def _extract_findings(module: str, data: Dict) -> List[Dict]:
     """Normalize findings from any module into a standard list."""
     findings = []

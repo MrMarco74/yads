@@ -923,6 +923,18 @@ def finalize_scan(target_id: int, domain: str, tenant_id: int, scan_types: list,
             logger.error(f"[Worker] Error in compliance recalculation: {e}")
             session.rollback()
 
+        # Sync the SecurityFinding table (YF-ids, what the API/yads-mcp
+        # reads) for the modules just scanned. This used to only happen
+        # when a human loaded the security-findings HTML page, so the
+        # API/MCP view could lag live scan results by weeks and never
+        # auto-closed findings that stopped reproducing.
+        try:
+            from yads.api.routers.security_findings import sync_security_findings_for_target
+            sync_security_findings_for_target(session, target_id, domain, parent_tenant_id, scan_types)
+        except Exception as e:
+            logger.error(f"[Worker] Failed to sync security findings for {domain}: {e}")
+            session.rollback()
+
         # Reset status
         try:
             t = session.get(Target, target_id)
