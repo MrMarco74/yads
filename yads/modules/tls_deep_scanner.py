@@ -135,8 +135,17 @@ def _test_tls11(domain: str, port: int = 443) -> bool:
         return False
 
 
-def _analyze_cipher(cipher_name: str) -> Tuple[str, str]:
-    """Return (severity, reason) for a cipher name."""
+def _analyze_cipher(cipher_name: str, is_tls13: bool = False) -> Tuple[str, str]:
+    """Return (severity, reason) for a cipher name.
+
+    TLS 1.3 cipher suite names (e.g. TLS_AES_256_GCM_SHA384) encode only the
+    AEAD/PRF, never the key exchange -- TLS 1.3 always negotiates an
+    ephemeral (EC)DHE key exchange out of band, so the "does the name
+    contain ECDHE/DHE/EDH" Forward-Secrecy heuristic below does not apply to
+    them and must not flag them as weak. Confirmed false-positive: every one
+    of these suites was being reported as "lacks Forward Secrecy" purely for
+    being TLS 1.3.
+    """
     name_upper = cipher_name.upper()
     for weak in WEAK_CIPHERS:
         if weak in name_upper:
@@ -145,6 +154,9 @@ def _analyze_cipher(cipher_name: str) -> Tuple[str, str]:
             if "RC4" in name_upper or "DES" in name_upper:
                 return "high", f"Cipher {cipher_name} is insecure ({weak})"
             return "medium", f"Cipher {cipher_name} uses weak component ({weak})"
+
+    if is_tls13:
+        return "", ""
 
     has_fs = any(k in name_upper for k in ["ECDHE", "DHE", "EDH"])
     if not has_fs:
@@ -287,7 +299,8 @@ class TlsDeepScanner(BaseScannerModule):
             score -= 5
 
         # Cipher analysis
-        cipher_sev, cipher_reason = _analyze_cipher(cipher_name)
+        is_tls13 = "1.3" in (version or "")
+        cipher_sev, cipher_reason = _analyze_cipher(cipher_name, is_tls13=is_tls13)
         if cipher_sev:
             findings.append({
                 "severity": cipher_sev,
@@ -304,8 +317,10 @@ class TlsDeepScanner(BaseScannerModule):
             else:
                 score -= 5
 
-        # Forward secrecy
-        has_fs = any(k in cipher_name.upper() for k in ["ECDHE", "DHE", "EDH"])
+        # Forward secrecy — TLS 1.3 always negotiates an ephemeral key
+        # exchange (mandatory per RFC 8446), so it is FS-guaranteed even
+        # though the suite name itself carries no ECDHE/DHE/EDH marker.
+        has_fs = is_tls13 or any(k in cipher_name.upper() for k in ["ECDHE", "DHE", "EDH"])
         result["forward_secrecy"] = has_fs
         if not has_fs:
             findings.append({

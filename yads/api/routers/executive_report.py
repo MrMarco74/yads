@@ -35,6 +35,7 @@ def _compute_executive_data(session: Session, user: User) -> dict:
 
     # Severity counters
     sev_counts = {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0}
+    target_scores: list[int] = []
 
     # For top targets: target_id -> {domain, critical, high, total}
     target_finding_map: dict[int, dict] = {}
@@ -61,6 +62,7 @@ def _compute_executive_data(session: Session, user: User) -> dict:
         target_critical = 0
         target_high = 0
         target_total = 0
+        target_sev_counts = {"critical": 0, "high": 0, "medium": 0, "low": 0}
 
         for res in latest_per_module.values():
             data = res.data or {}
@@ -71,8 +73,22 @@ def _compute_executive_data(session: Session, user: User) -> dict:
                     sev = "info"
                 sev_counts[sev] += 1
                 target_total += 1
+                if sev in target_sev_counts:
+                    target_sev_counts[sev] += 1
 
-                title = finding.get("title") or finding.get("name") or finding.get("type") or "Unknown Finding"
+                # Scanner modules put the human-readable text under "issue"
+                # (see e.g. cert_mismatch_scanner.py), not "title"/"name"/
+                # "type" -- those three were always empty for the vast
+                # majority of findings, so ~45% of all findings were
+                # reported here as "Unknown Finding" even though every one
+                # of them has a real description via the findings API.
+                title = (
+                    finding.get("title")
+                    or finding.get("issue")
+                    or finding.get("name")
+                    or finding.get("type")
+                    or "Unknown Finding"
+                )
                 finding_title_counts[title] += 1
 
                 if sev == "critical":
@@ -87,15 +103,27 @@ def _compute_executive_data(session: Session, user: User) -> dict:
             "total": target_total,
         }
 
-    # Security score
-    raw_score = (
-        100
-        - sev_counts["critical"] * 15
-        - sev_counts["high"] * 8
-        - sev_counts["medium"] * 3
-        - sev_counts["low"] * 1
-    )
-    security_score = max(0, min(100, raw_score))
+        # Per-target score (same weights as before), clamped 0-100 *before*
+        # aggregation. Previously this formula was applied once to the
+        # tenant-wide SUM of severity counts across every scanned target,
+        # so any portfolio with more than a couple dozen scanned domains
+        # mathematically bottomed out at 0/F regardless of actual posture
+        # (confirmed: 1751 scanned targets drove this to 0 while the
+        # per-snapshot SecurityTrend score for the same tenant sat at
+        # 92-98/A). Averaging a per-target score instead keeps portfolio
+        # size from swamping the result.
+        if latest_per_module:
+            target_raw_score = (
+                100
+                - target_sev_counts["critical"] * 15
+                - target_sev_counts["high"] * 8
+                - target_sev_counts["medium"] * 3
+                - target_sev_counts["low"] * 1
+            )
+            target_scores.append(max(0, min(100, target_raw_score)))
+
+    # Security score — average of per-target scores (see loop above)
+    security_score = round(sum(target_scores) / len(target_scores)) if target_scores else 100
 
     # Grade
     if security_score >= 90:

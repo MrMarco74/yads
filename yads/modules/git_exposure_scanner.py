@@ -84,7 +84,15 @@ SENSITIVE_PATHS = [
 
 # Patterns that indicate a real exposure (not just a generic 200)
 CONTENT_INDICATORS = {
-    "git_exposed": ["ref:", "HEAD", "[core]"],
+    # "HEAD" was previously a bare indicator here -- it matches the <head>
+    # tag present in virtually any HTML page, so a soft-404 (server returns
+    # 200 + its normal page for any path instead of a real 404) always
+    # "matched" and produced a false-positive git-exposure finding.
+    # Confirmed live: 15+ unrelated domains all flagged
+    # with the exact same fixed finding set purely from this. Use the
+    # actual git-file signatures instead -- these never appear in ordinary
+    # HTML.
+    "git_exposed": ["ref: refs/", "[core]", "repositoryformatversion"],
     "env_exposed": ["APP_KEY", "DB_PASSWORD", "SECRET_KEY", "API_KEY", "AWS_", "DATABASE_URL"],
     "backup_exposed": ["INSERT INTO", "CREATE TABLE", "mysqldump"],
     "log_exposed": ["PHP Fatal error", "Uncaught exception", "Stack trace"],
