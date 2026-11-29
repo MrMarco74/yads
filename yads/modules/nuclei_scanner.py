@@ -1,9 +1,12 @@
 
+import fcntl
 import logging
 import subprocess
 import shutil
 import json
 import os
+import time
+from contextlib import contextmanager
 from typing import Any, Dict, List, Optional
 from yads.core.base import BaseScannerModule
 
@@ -15,6 +18,59 @@ from yads.core.base import BaseScannerModule
 # NUCLEI_RATE_LIMIT; 0 there drops the flag and restores nuclei's default.
 NUCLEI_RATE_LIMIT_DEFAULT = 20
 NUCLEI_RATE_LIMIT_KEY = "NUCLEI_RATE_LIMIT"
+
+# How many nuclei processes may run at once on one worker host. Each one takes
+# 1.1-1.4 GB RSS; on 2026-11-26 six ran in parallel (one per Celery process)
+# on the 8 GB yads VM and the kernel OOM-killed them over and over. Extra scans
+# wait for a free slot instead -- slower, but they finish. Slots are lock files
+# shared by all worker processes of the container (fcntl locks die with the
+# process, so a crashed scan never leaks a slot). SystemConfig key
+# NUCLEI_MAX_PARALLEL overrides; anything unusable falls back to the default.
+NUCLEI_MAX_PARALLEL_DEFAULT = 2
+NUCLEI_MAX_PARALLEL_KEY = "NUCLEI_MAX_PARALLEL"
+NUCLEI_MAX_PARALLEL_CAP = 32
+NUCLEI_SLOT_DIR = os.environ.get("NUCLEI_SLOT_DIR", "/tmp/yads-nuclei-slots")
+# Give up waiting after this long. Must leave room for the 20 min nuclei run
+# inside Celery's 60 min task_time_limit (worker_core.py), or the hard kill
+# hits mid-wait; a skipped scan is picked up again by the next run.
+NUCLEI_SLOT_WAIT_S = 25 * 60
+NUCLEI_SLOT_POLL_S = 5
+
+
+class NucleiSlotTimeout(Exception):
+    pass
+
+
+@contextmanager
+def nuclei_slot(max_parallel: int, slot_dir: str = None, wait_s: float = None,
+                poll_s: float = None, logger=None):
+    """Hold one of *max_parallel* host-wide slots while the block runs."""
+    slot_dir = slot_dir or NUCLEI_SLOT_DIR
+    wait_s = NUCLEI_SLOT_WAIT_S if wait_s is None else wait_s
+    poll_s = NUCLEI_SLOT_POLL_S if poll_s is None else poll_s
+    os.makedirs(slot_dir, exist_ok=True)
+    deadline = time.monotonic() + wait_s
+    announced = False
+    while True:
+        for i in range(max_parallel):
+            fh = open(os.path.join(slot_dir, f"slot{i}.lock"), "w")
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                fh.close()
+                continue
+            try:
+                yield i
+            finally:
+                fcntl.flock(fh, fcntl.LOCK_UN)
+                fh.close()
+            return
+        if time.monotonic() >= deadline:
+            raise NucleiSlotTimeout(f"no free nuclei slot after {int(wait_s)}s ({max_parallel} in use)")
+        if logger and not announced:
+            logger.info(f"[Nuclei] {max_parallel} scans already running -- waiting for a free slot")
+            announced = True
+        time.sleep(poll_s)
 
 
 class NucleiScanner(BaseScannerModule):
@@ -51,6 +107,25 @@ class NucleiScanner(BaseScannerModule):
         except Exception as exc:   # DB nicht erreichbar o.ae. -- nie den Scan daran aufhaengen
             self.logger.warning(f"[Nuclei] Could not read {NUCLEI_RATE_LIMIT_KEY}: {exc}")
             return NUCLEI_RATE_LIMIT_DEFAULT
+
+    def _max_parallel(self) -> int:
+        """Concurrent nuclei processes per host; never 0 (that would block forever)."""
+        if not self.db:
+            return NUCLEI_MAX_PARALLEL_DEFAULT
+        try:
+            from yads.models import SystemConfig
+            conf = self.db.get(SystemConfig, NUCLEI_MAX_PARALLEL_KEY)
+            if not conf:
+                return NUCLEI_MAX_PARALLEL_DEFAULT
+            wert = int(str(conf.value).strip())
+            if wert < 1:
+                return NUCLEI_MAX_PARALLEL_DEFAULT
+            return min(wert, NUCLEI_MAX_PARALLEL_CAP)
+        except (ValueError, TypeError, AttributeError):
+            return NUCLEI_MAX_PARALLEL_DEFAULT
+        except Exception as exc:
+            self.logger.warning(f"[Nuclei] Could not read {NUCLEI_MAX_PARALLEL_KEY}: {exc}")
+            return NUCLEI_MAX_PARALLEL_DEFAULT
 
     def _build_command(self, target_url: str) -> List[str]:
         """The nuclei argv. Separate from run_scan so the rate limit is
@@ -128,11 +203,18 @@ class NucleiScanner(BaseScannerModule):
         
         self.logger.info(f"Executing: {' '.join(cmd)}")
         
+        proc = None
         try:
             # 20 minutes timeout - Nuclei can be long if many templates
-            self.logger.info(f"Command started: {' '.join(cmd)}")
-            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env_vars)
-            stdout, stderr = proc.communicate(timeout=1200) 
+            with nuclei_slot(self._max_parallel(), logger=self.logger):
+                self.logger.info(f"Command started: {' '.join(cmd)}")
+                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env_vars)
+                try:
+                    stdout, stderr = proc.communicate(timeout=1200)
+                except subprocess.TimeoutExpired:
+                    proc.kill()       # inside the slot: free it only once the process is gone
+                    proc.communicate()
+                    raise
             self.logger.info(f"Command finished. Return code: {proc.returncode}") 
             
             results["raw_output"] = stdout # Save full JSON lines dump
@@ -192,8 +274,10 @@ class NucleiScanner(BaseScannerModule):
                 if not results["findings"]:
                      results["error"] = f"Nuclei Error: {stderr}"
 
+        except NucleiSlotTimeout as e:
+            results["error"] = str(e)
+            self.logger.error(f"Nuclei scan skipped: {e}")
         except subprocess.TimeoutExpired:
-            proc.kill()
             results["error"] = "Scan timed out (20mins)"
             self.logger.error("Nuclei scan timed out.")
         except Exception as e:

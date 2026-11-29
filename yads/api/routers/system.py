@@ -449,6 +449,12 @@ async def view_settings(request: Request, session: Session = Depends(get_session
     if nrl_conf:
         nuclei_rate_limit = nrl_conf.value
 
+    from yads.modules.nuclei_scanner import NUCLEI_MAX_PARALLEL_DEFAULT, NUCLEI_MAX_PARALLEL_KEY
+    nuclei_max_parallel = str(NUCLEI_MAX_PARALLEL_DEFAULT)
+    nmp_conf = session.get(SystemConfig, NUCLEI_MAX_PARALLEL_KEY)
+    if nmp_conf:
+        nuclei_max_parallel = nmp_conf.value
+
     # Splunk Config
     splunk_hec_url = ""
     splunk_hec_token = ""
@@ -619,6 +625,7 @@ async def view_settings(request: Request, session: Session = Depends(get_session
         "nuclei_last_updated": nuclei_last_updated,
         "nuclei_binary_path": nuclei_binary_path,
         "nuclei_rate_limit": nuclei_rate_limit,
+        "nuclei_max_parallel": nuclei_max_parallel,
         # TLS/SSL Settings
         "https_only": https_only,
         "https_only_env_override": https_only_env_override,
@@ -668,6 +675,7 @@ async def update_settings(
     data_retention_days: int = Form(90),
     nuclei_binary_path: Optional[str] = Form(None, max_length=500),
     nuclei_rate_limit: Optional[str] = Form(None, max_length=10),
+    nuclei_max_parallel: Optional[str] = Form(None, max_length=10),
 
     # Distributed Worker Settings
     global_max_concurrent_scans: int = Form(50),
@@ -808,6 +816,15 @@ async def update_settings(
             wert = int(nuclei_rate_limit.strip())
             if wert >= 0:
                 set_conf("NUCLEI_RATE_LIMIT", str(wert))
+        except (ValueError, AttributeError):
+            pass
+
+    if nuclei_max_parallel is not None:
+        # 0 oder Unsinn wuerde jeden Nuclei-Scan ewig warten lassen
+        try:
+            wert = int(nuclei_max_parallel.strip())
+            if 1 <= wert <= 32:
+                set_conf("NUCLEI_MAX_PARALLEL", str(wert))
         except (ValueError, AttributeError):
             pass
 
