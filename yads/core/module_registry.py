@@ -727,6 +727,18 @@ REGISTRY: OrderedDict[str, ModuleDef] = OrderedDict([
         extractor="generic",
         passive=False,
     )),
+    ("ecdsa_p256_check", ModuleDef(
+        name="ecdsa_p256_check",
+        label="ECDSA P-256 Certificate Check",
+        label_de="ECDSA-P256-Zertifikatsprüfung",
+        category="active",
+        module_path="yads.modules.ecdsa_p256_check:EcdsaP256Check",
+        worker_note="Checking certificate chains and TLS settings for ECDSA P-256...",
+        requires_http=False,
+        finding_module=True,
+        extractor="generic",
+        passive=False,
+    )),
     ("password_spray_mapper", ModuleDef(
         name="password_spray_mapper",
         label="Password Spray Surface",
@@ -949,7 +961,7 @@ def get_scan_categories(prefix: str = "sc", enabled_modules: Optional[set] = Non
         "phishing_scanner", "tls_deep_scanner",
         "ct_monitor", "email_harvester", "dependency_confusion",
         "graphql_scanner", "websocket_scanner", "http_version_scanner", "nginx_h2_cve_check",
-        "nemesiis_cve_check",
+        "nemesiis_cve_check", "ecdsa_p256_check",
         "password_spray_mapper", "leaked_credentials",
         "api_security_scanner", "mobile_app_discovery",
     }
