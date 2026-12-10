@@ -715,6 +715,18 @@ REGISTRY: OrderedDict[str, ModuleDef] = OrderedDict([
         extractor="generic",
         passive=False,
     )),
+    ("nemesiis_cve_check", ModuleDef(
+        name="nemesiis_cve_check",
+        label="NemesIIS CVE Check",
+        label_de="NemesIIS-CVE-Prüfung",
+        category="active",
+        module_path="yads.modules.nemesiis_cve_check:NemesIisCveCheck",
+        worker_note="Checking for exposed ASP.NET on .NET Framework (CVE-2026-142748)...",
+        requires_http=True,
+        finding_module=True,
+        extractor="generic",
+        passive=False,
+    )),
     ("password_spray_mapper", ModuleDef(
         name="password_spray_mapper",
         label="Password Spray Surface",
@@ -937,6 +949,7 @@ def get_scan_categories(prefix: str = "sc", enabled_modules: Optional[set] = Non
         "phishing_scanner", "tls_deep_scanner",
         "ct_monitor", "email_harvester", "dependency_confusion",
         "graphql_scanner", "websocket_scanner", "http_version_scanner", "nginx_h2_cve_check",
+        "nemesiis_cve_check",
         "password_spray_mapper", "leaked_credentials",
         "api_security_scanner", "mobile_app_discovery",
     }
