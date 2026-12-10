@@ -51,9 +51,8 @@ underneath.
   model and the source-discovery code path are designed to be pluggable so
   a second source can be added later without a schema change (see
   `ShadowDomainCandidate.source` below), but no such integration ships now.
-- Subsidiary/sub-brand keywords (VR-Bank, Union Investment, DZ HYP,
-  TeamBank, etc.) — explicitly out of scope per user decision; only the
-  main "acmecorp" keyword is watched in v1.
+- Subsidiary/sub-brand keywords — explicitly out of scope per user decision;
+  only the main "acmecorp" keyword is watched in v1.
 - Any new scanning logic. Steps 1–3 of the wizard are orchestration over
   existing `run_all_scans` / bulk-scan machinery; no scanner module
   behavior changes.
