@@ -78,7 +78,10 @@ def detect(headers: Dict[str, str], cookies: List[str], body: str, location: str
     if "__VIEWSTATE" in body and _FORM.search(body) and _PASSWORD_INPUT.search(body):
         forms_ev.append("WebForms login form (__VIEWSTATE + password field)")
         iis_ev.append("WebForms ViewState in page")
-    return {"iis_evidence": iis_ev, "forms_evidence": forms_ev}
+    # ASP.NET Core uses the same ReturnUrl convention but not System.Web Forms
+    # Authentication, so it is not affected.
+    core = any(n.startswith(".AspNetCore.") for n in cookies)
+    return {"iis_evidence": iis_ev, "forms_evidence": forms_ev, "aspnet_core": core}
 
 
 def build_findings(iis_evidence: List[str], forms_evidence: List[str]) -> List[Dict[str, Any]]:
@@ -122,6 +125,11 @@ def _fetch(url: str) -> Optional[Tuple[Dict[str, str], List[str], str, str]]:
         return None
 
 
+def strong(forms_evidence: List[str]) -> bool:
+    """Evidence that cannot come from ASP.NET Core (cookie or WebForms login)."""
+    return any(not e.startswith("redirect to login with ReturnUrl") for e in forms_evidence)
+
+
 class IisFormsAuthCveCheck(BaseScannerModule):
     @property
     def module_name(self) -> str:
@@ -132,13 +140,14 @@ class IisFormsAuthCveCheck(BaseScannerModule):
         host = _clean_domain(target)
         iis_ev: List[str] = []
         forms_ev: List[str] = []
+        core = False
         reachable = False
         for base in (f"https://{host}/", f"http://{host}/"):
             probes = [base, base + f"yads-check-{uuid.uuid4().hex[:12]}.aspx"]
             probes += [base + p for p in LOGIN_PATHS]
             queue = [(u, True) for u in probes]
             sent = 0
-            while queue and sent < MAX_REQUESTS_PER_SCHEME and not forms_ev:
+            while queue and sent < MAX_REQUESTS_PER_SCHEME and not strong(forms_ev):
                 url, may_follow = queue.pop(0)
                 resp = _fetch(url)
                 sent += 1
@@ -151,9 +160,12 @@ class IisFormsAuthCveCheck(BaseScannerModule):
                 d = detect(headers, cookies, body, location)
                 iis_ev += [e for e in d["iis_evidence"] if e not in iis_ev]
                 forms_ev += [e for e in d["forms_evidence"] if e not in forms_ev]
+                core = core or d["aspnet_core"]
                 nxt = urljoin(url, location) if location else ""
                 if may_follow and nxt and urlsplit(nxt).hostname == host:
                     queue.insert(0, (nxt, False))  # one same-host hop
-        return {"domain": host, "reachable": reachable, "iis": bool(iis_ev),
+        if core:  # a ReturnUrl redirect alone is ASP.NET Core here, not Forms Auth
+            forms_ev = [e for e in forms_ev if not e.startswith("redirect to login with ReturnUrl")]
+        return {"domain": host, "reachable": reachable, "iis": bool(iis_ev), "aspnet_core": core,
                 "forms_auth": bool(forms_ev), "evidence": iis_ev + forms_ev,
                 "findings": build_findings(iis_ev, forms_ev)}

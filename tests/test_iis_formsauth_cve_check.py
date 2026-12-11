@@ -23,7 +23,7 @@ def test_detect_cookie_and_login_form():
 
 def test_detect_plain_page_and_viewstate_without_password():
     assert detect({"server": "nginx"}, [], "<html></html>", "/home") == {
-        "iis_evidence": [], "forms_evidence": []}
+        "iis_evidence": [], "forms_evidence": [], "aspnet_core": False}
     d = detect(IIS, [], '<form><input id="__VIEWSTATE" /></form>', "")
     assert d["forms_evidence"] == []
 
@@ -109,3 +109,15 @@ def test_run_scan_skips_unreachable_scheme(monkeypatch):
     monkeypatch.setattr(m, "_fetch", lambda u: seen.append(u) or None)
     r = m.IisFormsAuthCveCheck.__new__(m.IisFormsAuthCveCheck).run_scan("www.example.com")
     assert r["reachable"] is False and r["findings"] == [] and len(seen) == 2
+
+
+def test_aspnet_core_returnurl_is_not_forms_auth(monkeypatch):
+    import yads.modules.iis_formsauth_cve_check as m
+    pages = {
+        "https://www.example.com/": ({"server": "Apache"}, [], "", "/Authentication/Login?ReturnUrl=%2F"),
+        "https://www.example.com/Authentication/Login?ReturnUrl=%2F":
+            ({}, [".AspNetCore.Antiforgery.x", ".AspNetCore.Session"], '<form><input type="password"></form>', ""),
+    }
+    monkeypatch.setattr(m, "_fetch", lambda u: pages.get(u))
+    r = m.IisFormsAuthCveCheck.__new__(m.IisFormsAuthCveCheck).run_scan("www.example.com")
+    assert r["aspnet_core"] is True and r["forms_auth"] is False and r["findings"] == []
