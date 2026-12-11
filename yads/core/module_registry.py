@@ -739,6 +739,18 @@ REGISTRY: OrderedDict[str, ModuleDef] = OrderedDict([
         extractor="generic",
         passive=False,
     )),
+    ("iis_formsauth_cve_check", ModuleDef(
+        name="iis_formsauth_cve_check",
+        label="IIS Forms Auth CVE Check",
+        label_de="IIS-Forms-Auth-CVE-Prüfung",
+        category="active",
+        module_path="yads.modules.iis_formsauth_cve_check:IisFormsAuthCveCheck",
+        worker_note="Checking for IIS with ASP.NET Forms Authentication (CVE-2026-105519)...",
+        requires_http=True,
+        finding_module=True,
+        extractor="generic",
+        passive=False,
+    )),
     ("password_spray_mapper", ModuleDef(
         name="password_spray_mapper",
         label="Password Spray Surface",
@@ -961,7 +973,7 @@ def get_scan_categories(prefix: str = "sc", enabled_modules: Optional[set] = Non
         "phishing_scanner", "tls_deep_scanner",
         "ct_monitor", "email_harvester", "dependency_confusion",
         "graphql_scanner", "websocket_scanner", "http_version_scanner", "nginx_h2_cve_check",
-        "nemesiis_cve_check", "ecdsa_p256_check",
+        "nemesiis_cve_check", "ecdsa_p256_check", "iis_formsauth_cve_check",
         "password_spray_mapper", "leaked_credentials",
         "api_security_scanner", "mobile_app_discovery",
     }

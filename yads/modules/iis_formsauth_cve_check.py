@@ -1,0 +1,134 @@
+"""
+IIS Forms Authentication exposure check (CVE-2026-105519, IIS path equivalence, CWE-41)
+
+The flaw lets an attacker get past configuration-based access restrictions
+of ASP.NET Forms Authentication on IIS. It is fixed by the out-of-band
+Windows update of December 10, 2026; the IIS banner (IIS/10.0 for Server
+2016-2025) does not reveal the patch level.
+
+Sends only harmless GET requests to the start page (plus at most one
+same-host redirect hop) and NO path-equivalence or bypass input. The module
+reports where IIS answers and where Forms Authentication is visible. A clean
+result does NOT prove a server is patched: verify the update on the host.
+"""
+
+import logging
+import re
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urljoin, urlsplit
+
+import requests
+import urllib3
+
+from yads.core.base import BaseScannerModule
+from yads.modules.http_version_scanner import UA, _clean_domain
+
+logger = logging.getLogger(__name__)
+
+CVE = "CVE-2026-105519"
+TIMEOUT = 8
+MAX_BODY = 262_144
+
+_PASSWORD_INPUT = re.compile(r"<input\b[^>]*\btype\s*=\s*[\"']?password", re.IGNORECASE)
+_FORM = re.compile(r"<form\b", re.IGNORECASE)
+
+REMEDY = ("Install the out-of-band Windows update of December 10, 2026 (KB5143578-KB5143588, "
+          "depending on the Windows version) and restart the server. If the server was reachable "
+          "while unpatched and a compromise is suspected, rotate the ASP.NET machine keys. A clean "
+          "result from this check does not prove the server is patched: the patch level is not "
+          "visible remotely, verify the installed update on the host.")
+
+
+def detect(headers: Dict[str, str], cookies: List[str], body: str, location: str) -> Dict[str, Any]:
+    """Collect IIS/ASP.NET and Forms Authentication evidence from one response.
+
+    Header names must be lower case.
+    """
+    iis_ev: List[str] = []
+    forms_ev: List[str] = []
+    server = headers.get("server", "")
+    if "microsoft-iis" in server.lower():
+        iis_ev.append(f"Server: {server}")
+    if "asp.net" in headers.get("x-powered-by", "").lower():
+        iis_ev.append("X-Powered-By: ASP.NET")
+    if headers.get("x-aspnet-version"):
+        iis_ev.append(f"X-AspNet-Version: {headers['x-aspnet-version']}")
+    if "returnurl=" in (location or "").lower():
+        path = urlsplit(location).path or location
+        forms_ev.append(f"redirect to login with ReturnUrl ({path})")
+    for name in cookies:
+        upper = name.upper()
+        if "ASPXAUTH" in upper or "ASPXFORMSAUTH" in upper:
+            forms_ev.append(f"cookie {name}")
+            iis_ev.append(f"ASP.NET auth cookie {name}")
+    body = body or ""
+    if "__VIEWSTATE" in body and _FORM.search(body) and _PASSWORD_INPUT.search(body):
+        forms_ev.append("WebForms login form (__VIEWSTATE + password field)")
+        iis_ev.append("WebForms ViewState in page")
+    return {"iis_evidence": iis_ev, "forms_evidence": forms_ev}
+
+
+def build_findings(iis_evidence: List[str], forms_evidence: List[str]) -> List[Dict[str, Any]]:
+    """Pure function: observations -> findings (empty list == no IIS/ASP.NET seen)."""
+    if not iis_evidence:
+        return []
+    evidence = list(iis_evidence) + [e for e in forms_evidence if e not in iis_evidence]
+    seen = ", ".join(evidence)
+    if forms_evidence:
+        sev = "high"
+        title = f"IIS with ASP.NET Forms Authentication exposed, patch level unknown - {CVE}"
+        note = ("IIS answers with ASP.NET Forms Authentication, the precondition for the "
+                "access-restriction bypass. The patch level cannot be seen from outside "
+                f"(IIS/10.0 covers Server 2016-2025). Evidence: {seen}.")
+    else:
+        sev = "low"
+        title = f"IIS reachable, Forms Authentication not visible - {CVE}"
+        note = ("IIS answers, but the start page shows no Forms Authentication. Protected paths "
+                "deeper in the application may still use it. Verify on the host. "
+                f"Evidence: {seen}.")
+    return [{"severity": sev, "title": title, "description": note,
+             "cve": CVE, "evidence": evidence, "remediation": REMEDY}]
+
+
+def _fetch(url: str) -> Optional[Tuple[Dict[str, str], List[str], str, str]]:
+    """GET without following redirects -> (headers, cookie names, body, location)."""
+    try:
+        # Scanner must reach hosts with broken certificates; nothing sensitive is sent.
+        with requests.get(url, headers={"User-Agent": UA}, timeout=TIMEOUT, verify=False,  # nosec B501
+                          allow_redirects=False, stream=True) as r:
+            body = r.raw.read(MAX_BODY, decode_content=True) or b""
+            return ({k.lower(): v for k, v in r.headers.items()}, [c.name for c in r.cookies],
+                    body.decode("utf-8", "replace"), r.headers.get("location", ""))
+    except (requests.RequestException, urllib3.exceptions.HTTPError, OSError) as e:
+        logger.debug("iis_formsauth_cve_check: %s failed: %s", url, e)
+        return None
+
+
+class IisFormsAuthCveCheck(BaseScannerModule):
+    @property
+    def module_name(self) -> str:
+        return "iis_formsauth_cve_check"
+
+    def run_scan(self, target: str, target_id: Optional[int] = None) -> Dict[str, Any]:
+        urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+        host = _clean_domain(target)
+        iis_ev: List[str] = []
+        forms_ev: List[str] = []
+        reachable = False
+        for base in (f"https://{host}/", f"http://{host}/"):
+            urls = [base]
+            for i, url in enumerate(urls):  # grows by at most one same-host redirect
+                resp = _fetch(url)
+                if not resp:
+                    continue
+                reachable = True
+                headers, cookies, body, location = resp
+                d = detect(headers, cookies, body, location)
+                iis_ev += [e for e in d["iis_evidence"] if e not in iis_ev]
+                forms_ev += [e for e in d["forms_evidence"] if e not in forms_ev]
+                nxt = urljoin(url, location) if location else ""
+                if i == 0 and nxt and urlsplit(nxt).hostname == host:
+                    urls.append(nxt)
+        return {"domain": host, "reachable": reachable, "iis": bool(iis_ev),
+                "forms_auth": bool(forms_ev), "evidence": iis_ev + forms_ev,
+                "findings": build_findings(iis_ev, forms_ev)}
