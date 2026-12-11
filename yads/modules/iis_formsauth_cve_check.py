@@ -6,14 +6,17 @@ of ASP.NET Forms Authentication on IIS. It is fixed by the out-of-band
 Windows update of December 10, 2026; the IIS banner (IIS/10.0 for Server
 2016-2025) does not reveal the patch level.
 
-Sends only harmless GET requests to the start page (plus at most one
-same-host redirect hop) and NO path-equivalence or bypass input. The module
+Sends only harmless GET requests (start page, one random non-existing .aspx
+page, a few common login paths, each with at most one same-host redirect hop)
+and NO path-equivalence or bypass input. IIS often hides its headers behind a
+proxy or WAF, so the ASP.NET and IIS error pages count as IIS evidence too. The module
 reports where IIS answers and where Forms Authentication is visible. A clean
 result does NOT prove a server is patched: verify the update on the host.
 """
 
 import logging
 import re
+import uuid
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urljoin, urlsplit
 
@@ -31,6 +34,12 @@ MAX_BODY = 262_144
 
 _PASSWORD_INPUT = re.compile(r"<input\b[^>]*\btype\s*=\s*[\"']?password", re.IGNORECASE)
 _FORM = re.compile(r"<form\b", re.IGNORECASE)
+# Stock IIS error pages (custom error pages of other servers do not use these texts)
+_IIS_ERROR = re.compile(r"40\d - File or directory not found\.|IIS (?:\d+\.\d+ )?Detailed Error"
+                        r"|Internet Information Services \(IIS\)", re.IGNORECASE)
+
+LOGIN_PATHS = ("login.aspx", "Account/Login.aspx", "Account/Login", "default.aspx")
+MAX_REQUESTS_PER_SCHEME = 10
 
 REMEDY = ("Install the out-of-band Windows update of December 10, 2026 (KB5143578-KB5143588, "
           "depending on the Windows version) and restart the server. If the server was reachable "
@@ -62,6 +71,10 @@ def detect(headers: Dict[str, str], cookies: List[str], body: str, location: str
             forms_ev.append(f"cookie {name}")
             iis_ev.append(f"ASP.NET auth cookie {name}")
     body = body or ""
+    if "Server Error in '" in body and "Application" in body:
+        iis_ev.append("ASP.NET error page")
+    if _IIS_ERROR.search(body):
+        iis_ev.append("IIS error page")
     if "__VIEWSTATE" in body and _FORM.search(body) and _PASSWORD_INPUT.search(body):
         forms_ev.append("WebForms login form (__VIEWSTATE + password field)")
         iis_ev.append("WebForms ViewState in page")
@@ -121,10 +134,17 @@ class IisFormsAuthCveCheck(BaseScannerModule):
         forms_ev: List[str] = []
         reachable = False
         for base in (f"https://{host}/", f"http://{host}/"):
-            urls = [base]
-            for i, url in enumerate(urls):  # grows by at most one same-host redirect
+            probes = [base, base + f"yads-check-{uuid.uuid4().hex[:12]}.aspx"]
+            probes += [base + p for p in LOGIN_PATHS]
+            queue = [(u, True) for u in probes]
+            sent = 0
+            while queue and sent < MAX_REQUESTS_PER_SCHEME and not forms_ev:
+                url, may_follow = queue.pop(0)
                 resp = _fetch(url)
+                sent += 1
                 if not resp:
+                    if url == base:
+                        break  # scheme not reachable, skip the other probes
                     continue
                 reachable = True
                 headers, cookies, body, location = resp
@@ -132,8 +152,8 @@ class IisFormsAuthCveCheck(BaseScannerModule):
                 iis_ev += [e for e in d["iis_evidence"] if e not in iis_ev]
                 forms_ev += [e for e in d["forms_evidence"] if e not in forms_ev]
                 nxt = urljoin(url, location) if location else ""
-                if i == 0 and nxt and urlsplit(nxt).hostname == host:
-                    urls.append(nxt)
+                if may_follow and nxt and urlsplit(nxt).hostname == host:
+                    queue.insert(0, (nxt, False))  # one same-host hop
         return {"domain": host, "reachable": reachable, "iis": bool(iis_ev),
                 "forms_auth": bool(forms_ev), "evidence": iis_ev + forms_ev,
                 "findings": build_findings(iis_ev, forms_ev)}

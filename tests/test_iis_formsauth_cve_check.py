@@ -47,8 +47,8 @@ def test_severities():
 def test_run_scan_follows_one_same_host_hop(monkeypatch):
     calls = []
     responses = {
-        "https://www.example.com/": (IIS, [], "", "/Login.aspx?ReturnUrl=%2f"),
-        "https://www.example.com/Login.aspx?ReturnUrl=%2f": (IIS, [], LOGIN, "https://evil.example.org/"),
+        "https://www.example.com/": (IIS, [], "", "/start/"),
+        "https://www.example.com/start/": (IIS, [], "", "/Login.aspx"),
     }
 
     def fake_fetch(url):
@@ -57,10 +57,11 @@ def test_run_scan_follows_one_same_host_hop(monkeypatch):
 
     monkeypatch.setattr(mod, "_fetch", fake_fetch)
     res = mod.IisFormsAuthCveCheck.__new__(mod.IisFormsAuthCveCheck).run_scan("https://www.example.com/x")
-    assert calls == ["https://www.example.com/", "https://www.example.com/Login.aspx?ReturnUrl=%2f",
-                     "http://www.example.com/"]
-    assert res["iis"] and res["forms_auth"]
-    assert [f["severity"] for f in res["findings"]] == ["high"]
+    # one hop only: /start/ is followed, its redirect to /Login.aspx is not
+    assert calls[:2] == ["https://www.example.com/", "https://www.example.com/start/"]
+    assert "https://www.example.com/Login.aspx" not in calls
+    assert res["iis"] and not res["forms_auth"]
+    assert [f["severity"] for f in res["findings"]] == ["low"]
 
 
 def test_registered_and_extracted_as_finding_module():
@@ -72,3 +73,39 @@ def test_registered_and_extracted_as_finding_module():
     for name in ("nemesiis_cve_check", "ecdsa_p256_check"):
         assert name in FINDING_MODULES
         assert _extract_findings(name, {"findings": [{"severity": "high", "title": "t"}]})
+
+
+def test_error_pages_count_as_iis():
+    aspnet = "<title>The resource cannot be found.</title><h1>Server Error in '/' Application.</h1>"
+    iis = '<title>404 - File or directory not found.</title><h2>404 - File or directory not found.</h2>'
+    assert "ASP.NET error page" in detect({}, [], aspnet, "")["iis_evidence"]
+    assert "IIS error page" in detect({}, [], iis, "")["iis_evidence"]
+    nginx = "<title>404 Not Found</title><center>nginx</center>"
+    assert detect({}, [], nginx, "")["iis_evidence"] == []
+
+
+def test_run_scan_probes_login_paths_and_stops_on_forms(monkeypatch):
+    import yads.modules.iis_formsauth_cve_check as m
+    seen = []
+
+    def fake_fetch(url):
+        seen.append(url)
+        if url.endswith("/login.aspx"):
+            return ({}, [], '<form><input type="hidden" name="__VIEWSTATE"><input type="password"></form>', "")
+        if "yads-check-" in url:
+            return ({}, [], "<title>404 - File or directory not found.</title>", "")
+        return ({}, [], "", "")
+
+    monkeypatch.setattr(m, "_fetch", fake_fetch)
+    r = m.IisFormsAuthCveCheck.__new__(m.IisFormsAuthCveCheck).run_scan("www.example.com")
+    assert r["findings"][0]["severity"] == "high"
+    assert seen[-1].endswith("/login.aspx")  # stops once forms auth is seen
+    assert all(u.startswith("https://") for u in seen)
+
+
+def test_run_scan_skips_unreachable_scheme(monkeypatch):
+    import yads.modules.iis_formsauth_cve_check as m
+    seen = []
+    monkeypatch.setattr(m, "_fetch", lambda u: seen.append(u) or None)
+    r = m.IisFormsAuthCveCheck.__new__(m.IisFormsAuthCveCheck).run_scan("www.example.com")
+    assert r["reachable"] is False and r["findings"] == [] and len(seen) == 2
