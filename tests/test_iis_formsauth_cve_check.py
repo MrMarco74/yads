@@ -29,7 +29,10 @@ def test_detect_plain_page_and_viewstate_without_password():
 
 
 def test_severities():
-    assert build_findings([], ["redirect to login with ReturnUrl (/x)"]) == []
+    # IIS hidden behind a proxy: forms-auth markers alone are enough
+    f = build_findings([], ["redirect to login with ReturnUrl (/x)"])
+    assert f[0]["severity"] == "high"
+    assert build_findings([], []) == []
     low = build_findings(["Server: Microsoft-IIS/10.0"], [])
     assert low[0]["severity"] == "low"
     high = build_findings(["Server: Microsoft-IIS/10.0"], ["cookie .ASPXAUTH"])[0]

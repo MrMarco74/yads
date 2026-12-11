@@ -69,15 +69,20 @@ def detect(headers: Dict[str, str], cookies: List[str], body: str, location: str
 
 
 def build_findings(iis_evidence: List[str], forms_evidence: List[str]) -> List[Dict[str, Any]]:
-    """Pure function: observations -> findings (empty list == no IIS/ASP.NET seen)."""
-    if not iis_evidence:
+    """Pure function: observations -> findings (empty list == nothing seen).
+
+    IIS often hides its Server header behind a proxy or WAF. Forms Authentication
+    markers (.ASPXAUTH cookie, ReturnUrl redirect, WebForms login) only exist in
+    ASP.NET on IIS, so they count on their own."""
+    if not iis_evidence and not forms_evidence:
         return []
     evidence = list(iis_evidence) + [e for e in forms_evidence if e not in iis_evidence]
     seen = ", ".join(evidence)
     if forms_evidence:
         sev = "high"
         title = f"IIS with ASP.NET Forms Authentication exposed, patch level unknown - {CVE}"
-        note = ("IIS answers with ASP.NET Forms Authentication, the precondition for the "
+        note = ("ASP.NET Forms Authentication answers here (IIS implied, even when headers hide "
+                "it), the precondition for the "
                 "access-restriction bypass. The patch level cannot be seen from outside "
                 f"(IIS/10.0 covers Server 2016-2025). Evidence: {seen}.")
     else:
