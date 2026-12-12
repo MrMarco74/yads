@@ -751,6 +751,18 @@ REGISTRY: OrderedDict[str, ModuleDef] = OrderedDict([
         extractor="generic",
         passive=False,
     )),
+    ("apache_h2oodwink_cve_check", ModuleDef(
+        name="apache_h2oodwink_cve_check",
+        label="Apache h2oodwink CVE Check",
+        label_de="Apache-h2oodwink-CVE-Prüfung",
+        category="active",
+        module_path="yads.modules.apache_h2oodwink_cve_check:ApacheH2oodwinkCveCheck",
+        worker_note="Checking for Apache httpd with HTTP/2 (CVE-2026-137827, h2oodwink)...",
+        requires_http=True,
+        finding_module=True,
+        extractor="generic",
+        passive=False,
+    )),
     ("password_spray_mapper", ModuleDef(
         name="password_spray_mapper",
         label="Password Spray Surface",
@@ -974,6 +986,7 @@ def get_scan_categories(prefix: str = "sc", enabled_modules: Optional[set] = Non
         "ct_monitor", "email_harvester", "dependency_confusion",
         "graphql_scanner", "websocket_scanner", "http_version_scanner", "nginx_h2_cve_check",
         "nemesiis_cve_check", "ecdsa_p256_check", "iis_formsauth_cve_check",
+        "apache_h2oodwink_cve_check",
         "password_spray_mapper", "leaked_credentials",
         "api_security_scanner", "mobile_app_discovery",
     }
